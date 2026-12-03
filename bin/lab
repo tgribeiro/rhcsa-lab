@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# lab — controla el laboratorio RHCSA (estilo "lab start/grade/finish" de Red Hat)
+set -uo pipefail
+
+LAB_HOME="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+# shellcheck source=../config.env
+source "${LAB_HOME}/config.env"
+STATE="${DATA_DIR}/current"
+NODES=(node1 node2)
+TIME_LIMIT_MIN=180
+
+c_ok=$'\e[32m'; c_err=$'\e[31m'; c_end=$'\e[0m'
+die() { echo "${c_err}[x]${c_end} $*" >&2; exit 1; }
+
+need_root() { [[ $EUID -eq 0 ]] || die "Usá: sudo lab $*"; }
+
+list_exams() { find "${LAB_HOME}/graders" -name 'examen*.sh' -printf '%f\n' | sed 's/\.sh$//' | sort; }
+
+current_exam() { [[ -f "$STATE" ]] && cut -d' ' -f1 "$STATE"; }
+start_epoch()  { [[ -f "$STATE" ]] && cut -d' ' -f2 "$STATE"; }
+
+elapsed() {
+  local s; s=$(start_epoch) || return
+  [[ -n "$s" ]] || return
+  local m=$(( ( $(date +%s) - s ) / 60 ))
+  echo "${m} min transcurridos de ${TIME_LIMIT_MIN} (quedan $(( TIME_LIMIT_MIN - m )) min)"
+}
+
+stop_vm() {
+  local n=$1 i
+  [[ "$(virsh domstate "$n" 2>/dev/null)" == "running" ]] || return 0
+  virsh shutdown "$n" >/dev/null 2>&1
+  for i in $(seq 1 30); do
+    [[ "$(virsh domstate "$n")" == "shut off" ]] && return 0
+    sleep 2
+  done
+  virsh destroy "$n" >/dev/null 2>&1 || true
+}
+
+cmd_start() {
+  need_root start
+  local exam=${1:-}
+  [[ -n "$exam" ]] || die "Indicá el examen. Disponibles: $(list_exams | tr '\n' ' ')"
+  [[ -f "${LAB_HOME}/graders/${exam}.sh" ]] || die "No existe ${exam}. Disponibles: $(list_exams | tr '\n' ' ')"
+  local n
+  for n in "${NODES[@]}"; do
+    virsh destroy "$n" >/dev/null 2>&1 || true
+    virsh snapshot-revert "$n" base || die "No pude revertir $n al snapshot base"
+  done
+  for n in "${NODES[@]}"; do virsh start "$n" >/dev/null; done
+  echo "${exam} $(date +%s)" > "$STATE"
+  cat <<EOF
+${c_ok}Examen '${exam}' iniciado.${c_end} Tenés ${TIME_LIMIT_MIN} minutos.
+
+  Enunciado : http://${HOST_ACCESS_IP}/examenes/${exam}.md
+  Consolas  : https://${HOST_ACCESS_IP}:9090  (Cockpit > Máquinas virtuales)
+              o en el host: sudo lab console node1 | node2
+  node1     : root / ${NODE1_ROOT_PW}  — IP por DHCP; la red estática es la tarea 1
+  node2     : contraseña de root desconocida — hay que resetearla
+
+  Al terminar: sudo lab grade
+EOF
+}
+
+cmd_grade() {
+  need_root grade
+  local exam=${1:-$(current_exam)}
+  [[ -n "$exam" ]] || die "No hay examen en curso. Usá: sudo lab grade examen1"
+  local grader="${LAB_HOME}/graders/${exam}.sh"
+  [[ -f "$grader" ]] || die "No existe el evaluador ${grader}"
+  local report
+  report="${DATA_DIR}/reports/${exam}-$(date +%Y%m%d-%H%M).txt"
+  echo "Corrigiendo ${exam}... ($(elapsed || echo 'sin cronómetro'))"
+  bash "$grader" 2>&1 | tee >(sed 's/\x1b\[[0-9;]*m//g' > "$report")
+  echo
+  echo "Reporte guardado: ${report}"
+  echo "Desde tu equipo : http://${HOST_ACCESS_IP}/reportes/$(basename "$report")"
+}
+
+cmd_finish() {
+  need_root finish
+  local n
+  for n in "${NODES[@]}"; do stop_vm "$n"; done
+  rm -f "$STATE"
+  echo "VMs apagadas. Examen cerrado."
+}
+
+cmd_reset() {
+  need_root reset
+  local n
+  for n in "${NODES[@]}"; do
+    virsh destroy "$n" >/dev/null 2>&1 || true
+    virsh snapshot-revert "$n" base
+  done
+  rm -f "$STATE"
+  echo "node1 y node2 volvieron al estado 'base' (apagadas)."
+}
+
+cmd_status() {
+  local n
+  for n in "${NODES[@]}"; do
+    printf '%-6s %s\n' "$n" "$(virsh domstate "$n" 2>/dev/null || echo 'no existe')"
+  done
+  if [[ -f "$STATE" ]]; then
+    echo "Examen en curso: $(current_exam) — $(elapsed)"
+  else
+    echo "No hay examen en curso."
+  fi
+}
+
+cmd_console() {
+  need_root console
+  local n=${1:-}
+  [[ " ${NODES[*]} " == *" $n "* ]] || die "Uso: sudo lab console node1|node2"
+  echo "Consola serie de $n (salir con Ctrl+])"
+  exec virsh console "$n"
+}
+
+cmd_ssh() {   # acceso "de servicio" con la llave del evaluador (solo para depurar)
+  need_root ssh
+  local n=${1:-}; shift || true
+  local ip
+  case "$n" in node1) ip=$NODE1_IP ;; node2) ip=$NODE2_IP ;; *) die "Uso: sudo lab ssh node1|node2" ;; esac
+  exec ssh -i "${DATA_DIR}/keys/grader_ed25519" -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "root@${ip}" "$@"
+}
+
+cmd_destroy() {
+  need_root destroy
+  read -r -p "Esto BORRA node1 y node2 con sus discos y snapshots. Escribí 'borrar' para seguir: " ans
+  [[ "$ans" == "borrar" ]] || die "Cancelado."
+  local n
+  for n in "${NODES[@]}"; do
+    virsh destroy "$n" >/dev/null 2>&1 || true
+    virsh snapshot-delete "$n" base >/dev/null 2>&1 || true
+    virsh undefine "$n" --remove-all-storage >/dev/null 2>&1 || true
+  done
+  rm -f "$STATE"
+  echo "VMs eliminadas. Recrealas con: sudo ${LAB_HOME}/install.sh --vms"
+}
+
+usage() {
+  cat <<EOF
+Uso: sudo lab <comando>
+
+  start <examen>     Revierte a 'base', enciende las VMs e inicia el cronómetro
+  grade [examen]     Corrige el examen (por defecto, el que está en curso)
+  finish             Apaga las VMs y cierra el examen
+  reset              Vuelve node1/node2 al estado 'base' sin encenderlas
+  status             Estado de las VMs y tiempo transcurrido
+  console <nodo>     Consola serie del nodo (Ctrl+] para salir)
+  ssh <nodo> [cmd]   SSH de servicio con la llave del evaluador (depuración)
+  list               Lista los exámenes disponibles
+  destroy            Elimina las VMs (para reinstalarlas)
+
+Exámenes: $(list_exams | tr '\n' ' ')
+EOF
+}
+
+case "${1:-}" in
+  start)   shift; cmd_start "$@" ;;
+  grade)   shift; cmd_grade "$@" ;;
+  finish)  cmd_finish ;;
+  reset)   cmd_reset ;;
+  status)  cmd_status ;;
+  console) shift; cmd_console "$@" ;;
+  ssh)     shift; cmd_ssh "$@" ;;
+  list)    list_exams ;;
+  destroy) cmd_destroy ;;
+  *)       usage ;;
+esac

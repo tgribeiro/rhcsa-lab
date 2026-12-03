@@ -1,0 +1,30 @@
+# Agregá esto a ~/.ssh/config en tu equipo (Linux/macOS) o a
+# C:\Users\<tu_usuario>\.ssh\config (Windows, OpenSSH).
+# Reemplazá HOST_DEL_LAB y TU_USUARIO por la IP y el usuario del host Ubuntu.
+
+Host rhcsa-host
+    HostName HOST_DEL_LAB
+    User TU_USUARIO
+
+# Los nodos se alcanzan "saltando" por el host Ubuntu (ProxyJump).
+Host node1 node1.lab.example.com
+    HostName 172.25.250.11
+    User root
+    ProxyJump rhcsa-host
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+
+# examen3 (Mock Exam 1 de Udemy): node1 queda en .50
+Host rhel-node1 rhel-node1.example.com
+    HostName 172.25.250.50
+    User root
+    ProxyJump rhcsa-host
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+
+Host node2 node2.lab.example.com rhel-node2 rhel-node2.example.com
+    HostName 172.25.250.12
+    User root
+    ProxyJump rhcsa-host
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
