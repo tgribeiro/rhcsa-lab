@@ -1,37 +1,73 @@
-# Examen 3 — Soluciones de referencia para el Mock Exam 1
+# Examen 3 — Guía de comandos para el Mock Exam 1
 
-Ejecutá los comandos como root en el nodo indicado, salvo donde se especifique otro usuario.
+Tené a mano el [enunciado del examen](../examenes/examen3.md). Ejecutá los bloques uno por uno como root en el nodo indicado, salvo donde se especifique otro usuario. Si un comando falla, revisá el error antes de seguir con esa pregunta.
+
+Los ejemplos llevan los valores del Mock Exam 1. En Vim, usá `i` para editar y `Esc` seguido de `:wq` para guardar.
+
+## Inicio en el host del laboratorio
+
+Para un intento nuevo, `lab start` restaura el snapshot `base` de ambas VMs y borra el progreso de cualquier intento anterior. Si ya tenés un intento en curso, consultá `sudo lab status` y retomá desde la consola.
+
+```bash
+sudo lab start examen3
+sudo lab status
+sudo lab console node1
+```
+
+Entrá a Node1 como `root` con `redhat` y empezá por Q1. Para volver al host desde una consola, usá `Ctrl+]`. Después, abrí Node2 desde el host con `sudo lab console node2` y empezá por Q17.
+
+| Dónde | Qué correr |
+|---|---|
+| Node1 | [Q1–Q3](#1-red-estática-y-hostname) · Red, repositorios y Apache |
+| Node1 | [Q4–Q8](#4-usuarios-y-grupos) · Usuarios, permisos, autofs, cron y ACL |
+| Node1 | [Q9–Q13](#9-ntp-con-timegooglecom) · Chrony, copia por tamaño, GRUB, tar y umask |
+| Node1 | [Q14–Q16](#14-política-de-contraseñas-para-cuentas-nuevas) · Contraseñas, sudo y script de login |
+| Node2 | [Q17–Q20](#17-restablecer-la-contraseña-de-root) · Recuperación de root, LVM y swap |
+| Node2 | [Q21–Q25](#21-perfil-recomendado-de-tuned) · Tuned, Flatpak, SELinux, journal, SSH y tareas programadas |
+| Host | [Corrección y cierre](#corrección-y-cierre-en-el-host) |
+
+Hacé Q4 antes de Q14 para poder asignar la contraseña pedida por el examen. Si se acerca la hora de las 21:30 en Node2, adelantá el trabajo `at` de [Q25](#25-trabajo-at-y-timer-de-systemd) apenas hayas recuperado el acceso con Q17 y configurado sus repositorios.
 
 ## Node1
 
 ### 1. Red estática y hostname
 
-Desde la consola, identificá la interfaz y el perfil de NetworkManager que usan DHCP.
+Desde la consola de Node1, identificá el perfil activo de Ethernet que usa DHCP.
 
 ```bash
-ip -br -4 addr
-ip -4 route
-nmcli -f NAME,DEVICE connection show --active
-iface=$(ip -4 route show default | awk 'NR == 1 {print $5}')
-profile=$(nmcli --escape no -g GENERAL.CONNECTION device show "$iface")
-nmcli connection modify "$profile" \
+ip addr show
+ip route show
+nmcli device status
+nmcli connection show --active
+```
+
+Sustituí `NOMBRE DEL PERFIL` por el nombre de la conexión activa que acabás de ver.
+
+```bash
+perfil='NOMBRE DEL PERFIL'
+nmcli connection modify "$perfil" \
   ipv4.method manual ipv4.addresses 172.25.250.50/24 \
   ipv4.gateway 172.25.250.1 ipv4.dns 8.8.8.8 \
   ipv4.dns-search example.local ipv4.ignore-auto-dns yes \
   ipv6.ignore-auto-dns yes connection.autoconnect yes
 hostnamectl set-hostname rhel-node1.example.com
-nmcli connection up "$profile"
-ip -br -4 addr
-ip -4 route
+nmcli connection up "$perfil"
+ip addr show
+ip route show
 cat /etc/resolv.conf
 ```
 
 ### 2. Repositorios HTTPS
 
-La CA del lab ya está instalada. En este ejemplo se usa la opción permitida `gpgcheck=0` para los paquetes y se conserva la validación del certificado HTTPS.
+Abrí un archivo en `/etc/yum.repos.d/`. La CA del lab ya está instalada y el examen permite `gpgcheck=0`.
 
 ```bash
-cat > /etc/yum.repos.d/mock-lab.repo <<'REPO'
+vim /etc/yum.repos.d/mock-lab.repo
+```
+
+Guardá este contenido.
+
+```ini
 [mock-baseos]
 name=Mock Lab BaseOS
 baseurl=https://repo.example.com/rhel9_10/BaseOS
@@ -43,27 +79,40 @@ name=Mock Lab AppStream
 baseurl=https://repo.example.com/rhel9_10/AppStream
 enabled=1
 gpgcheck=0
-REPO
-dnf makecache --refresh
+```
+
+```bash
 dnf repolist
+dnf makecache
 ```
 
 ### 3. Apache en el puerto 85
 
 ```bash
 dnf install -y httpd firewalld policycoreutils-python-utils
-sed -i -E 's/^Listen[[:space:]]+(80|82)([[:space:]]*)$/Listen 85/' /etc/httpd/conf/httpd.conf
-printf '%s\n' 'Welcome to the Apache Web Server!' > /var/www/html/index.html
-restorecon -v /var/www/html/index.html
-semanage port -a -t http_port_t -p tcp 85 ||
-  semanage port -m -t http_port_t -p tcp 85
+vim /etc/httpd/conf/httpd.conf
+```
+
+En Vim, reemplazá la directiva `Listen` del archivo principal por `Listen 85`.
+
+```bash
+echo 'Welcome to the Apache Web Server!' > /var/www/html/index.html
+restorecon -Rv /var/www/html
+semanage port -a -t http_port_t -p tcp 85
+```
+
+Si `semanage` indica que el puerto ya está definido con otro tipo, ejecutá `semanage port -m -t http_port_t -p tcp 85`. Para Apache, el tipo SELinux es `http_port_t`.
+
+```bash
 httpd -t
 systemctl enable --now firewalld
 firewall-cmd --permanent --add-port=85/tcp
 firewall-cmd --reload
-systemctl enable httpd
+systemctl enable --now httpd
 systemctl restart httpd
-curl -fsS http://127.0.0.1:85/
+systemctl status httpd
+getenforce
+curl -fsS http://localhost:85/
 ```
 
 Desde el host del lab, comprobá el acceso con `curl -fsS http://172.25.250.50:85/`.
@@ -72,37 +121,60 @@ Desde el host del lab, comprobá el acceso con `curl -fsS http://172.25.250.50:8
 
 ```bash
 groupadd -g 3500 admins
-getent group users >/dev/null || groupadd users
+getent group users || groupadd users
 useradd -m -u 3455 -g admins -G users harry
 useradd -m -u 3456 -G admins,users natasha
 useradd -m -s /sbin/nologin sarah
 useradd -m -G admins bruce
-printf '%s\n' 'harry:password' 'natasha:password' 'sarah:password' 'bruce:password' |
-  chpasswd
-for user in harry natasha sarah bruce; do id "$user"; done
+```
+
+Escribí `password` en cada una de las cuatro cuentas cuando `passwd` lo pida.
+
+```bash
+passwd harry
+passwd natasha
+passwd sarah
+passwd bruce
+id harry
+id natasha
+id sarah
+id bruce
 getent passwd sarah bruce
 ```
 
 ### 5. Directorios compartidos
 
 ```bash
-install -d -o root -g admins -m 2770 /groups/admins
-install -d -o root -g users -m 1770 /groups/users
-stat -c '%U %G %a %n' /groups/admins /groups/users
+mkdir -p /groups/admins /groups/users
+chown root:admins /groups/admins
+chown root:users /groups/users
+chmod 2770 /groups/admins
+chmod 1770 /groups/users
+ls -ld /groups/admins /groups/users
 ```
 
-SGID hace que el contenido nuevo de `/groups/admins` herede el grupo `admins`. El sticky bit en `/groups/users` restringe el borrado de entradas al dueño de cada archivo y a root, que también es dueño del directorio.
+El SGID hace que los archivos nuevos en `/groups/admins` hereden el grupo `admins`. El sticky bit de `/groups/users` limita el borrado al dueño del archivo y a root, que también es dueño del directorio.
 
 ### 6. Autofs para los homes remotos
 
 ```bash
 dnf install -y autofs nfs-utils
-cat > /etc/auto.master.d/mock-homes.autofs <<'MASTER'
+vim /etc/auto.master
+```
+
+Agregá esta línea al mapa principal.
+
+```text
 /homes/remote /etc/auto.mock-homes --timeout=60
-MASTER
-cat > /etc/auto.mock-homes <<'MAP'
+```
+
+Abrí `vim /etc/auto.mock-homes` y guardá este mapa comodín.
+
+```text
 * -fstype=nfs,rw server.example.com:/exports/home/&
-MAP
+```
+
+```bash
 systemctl enable autofs
 systemctl restart autofs
 ls -l /homes/remote/{john,mary}/file1.txt
@@ -115,18 +187,22 @@ findmnt /homes/remote/mary
 ```bash
 dnf install -y cronie
 systemctl enable --now crond
-{
-  crontab -u bruce -l 2>/dev/null
-  printf '%s\n' '45 0 * * * echo "EX200 Practice Test!"'
-} | crontab -u bruce -
-crontab -u bruce -l
+EDITOR=vim crontab -u bruce -e
+```
+
+Agregá esta línea, guardá y comprobá el resultado con `crontab -u bruce -l`.
+
+```cron
+45 0 * * * echo "EX200 Practice Test!"
 ```
 
 ### 8. Copia de fstab con ACL
 
 ```bash
 dnf install -y acl
-install -o root -g admins -m 0664 /etc/fstab /var/tmp/fstab
+cp /etc/fstab /var/tmp/fstab
+chown root:admins /var/tmp/fstab
+chmod 664 /var/tmp/fstab
 setfacl -b /var/tmp/fstab
 setfacl -m u:harry:rw-,u:bruce:r--,u:natasha:---,g::rw-,m::rw-,o::r-- /var/tmp/fstab
 getfacl /var/tmp/fstab
@@ -134,29 +210,77 @@ getfacl /var/tmp/fstab
 
 ### 9. NTP con time.google.com
 
-Quitá las fuentes anteriores del archivo principal, incluida la importación de fuentes aprendidas por DHCP, y agregá la fuente de la consigna. [Documentación de chrony en RHEL 10](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/configuring_time_synchronization/using-chrony)
+**Qué pide.** El reloj de Node1 tiene que tomar la hora por NTP de `time.google.com` y de ningún otro servidor. En RHEL eso lo hace chrony, con dos programas que conviene no confundir. [Documentación de chrony en RHEL 10](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/configuring_time_synchronization/using-chrony)
+
+| Programa | Qué es | Cómo se usa |
+|---|---|---|
+| `chronyd` | El servicio que sincroniza en segundo plano y lee `/etc/chrony.conf` | Con `systemctl` |
+| `chronyc` | El cliente para consultarle el estado | `chronyc sources`, `chronyc tracking` |
+
+Si escribís `chronyd sources`, responde `Invalid directive sources at line 1`, porque toma `sources` como una línea de configuración. Para consultar, siempre es `chronyc`.
+
+| Requisito del enunciado | Cómo se cumple |
+|---|---|
+| *only time source* | En `chrony.conf` queda una sola fuente activa: `server time.google.com` |
+| *enabled and active* | `systemctl enable` y `restart` de `chronyd` |
+| *persist across reboots* | El archivo editado y el servicio habilitado |
+| *Verify that the system clock is synchronized* | `chronyc sources` muestra `^*` |
+
+Hacé Q1 antes de esta pregunta. El nombre `time.google.com` se resuelve con el DNS 8.8.8.8 que configura Q1.
+
+**1. Editá la configuración.** Abrí `vim /etc/chrony.conf`. Comentá con `#` la línea `pool` que trae el sistema y la línea `sourcedir /run/chrony-dhcp`, que puede sumar servidores NTP ofrecidos por DHCP. Comentá también cualquier otra línea activa `server`, `peer` o `refclock`. Después agregá esta fuente, donde `iburst` acelera la primera sincronización.
+
+```text
+#pool 2.almalinux.pool.ntp.org iburst
+#sourcedir /run/chrony-dhcp
+server time.google.com iburst
+```
+
+Verificá que solo quede esa fuente activa.
 
 ```bash
-sed -i -E '/^[[:space:]]*(pool|server|peer|refclock|sourcedir)[[:space:]]/d' /etc/chrony.conf
-printf '%s\n' 'server time.google.com iburst' >> /etc/chrony.conf
+grep -E '^(pool|server|peer|refclock|sourcedir)' /etc/chrony.conf
+```
+
+**2. Habilitá y reiniciá el servicio.** Sin el `restart`, chronyd sigue usando la configuración anterior.
+
+```bash
 systemctl enable chronyd
 systemctl restart chronyd
-chronyc waitsync 30 0 0 2
-chronyc -N sources -v
-chronyc tracking
 ```
+
+**3. Verificá la sincronización.**
+
+```bash
+chronyc sources
+chronyc tracking
+timedatectl
+```
+
+Así se ve una sincronización correcta.
+
+```text
+MS Name/IP address         Stratum Poll Reach LastRx Last sample
+===============================================================================
+^* time2.google.com              1   6   377    56   +731us[+1065us] +/-   23ms
+```
+
+- `^` indica un servidor NTP y `*` indica la fuente seleccionada.
+- Si aparece `^?`, chrony todavía no contactó al servidor. Esperá unos segundos y repetí `chronyc sources`.
+- Google contesta con varios servidores, así que el nombre puede ser `time1`, `time2` u otro de `google.com`.
+- `chronyc tracking` debe mostrar `Leap status : Normal`.
+- `timedatectl` debe mostrar `System clock synchronized: yes`.
 
 ### 10. Copia de archivos por tamaño
 
-Usá límites estrictos en bytes para expresar 900 × 1024 y 5 × 1024² sin el redondeo de `find -size` por bloques. Las rutas relativas permiten conservar archivos de directorios distintos con el mismo nombre.
+Usá `find -size` con `-exec cp`. Los límites en bytes incluyen todo el intervalo pedido sin el redondeo de `-size -5M`. `cp -a --parents` conserva los atributos y distingue archivos con el mismo nombre.
 
 ```bash
 mkdir -p /find/largefiles
-(
-  cd /etc || exit 1
-  find . -type f -size +921600c -size -5242880c \
-    -exec cp -a --parents -t /find/largefiles/ -- {} +
-)
+cd /etc
+find . -type f -size +921600c -size -5242880c \
+  -exec cp -a --parents {} /find/largefiles/ \;
+cd -
 ```
 
 ### 11. Mensajes de arranque
@@ -171,77 +295,101 @@ Después de reiniciar, comprobá con `cat /proc/cmdline` que no aparezcan `rhgb`
 ### 12. Archivo comprimido de /var/tmp
 
 ```bash
-tar -C / -czf /root/backup.tar.gz var/tmp
-tar -tzf /root/backup.tar.gz
+tar -czvf /root/backup.tar.gz -C / var/tmp
+tar -tzvf /root/backup.tar.gz
 ```
 
 ### 13. Permisos predeterminados de bruce
 
+Entrá como bruce y editá `.bashrc` y `.bash_profile`.
+
 ```bash
-runuser -u bruce -- bash -s <<'BASH'
-for file in "$HOME/.bashrc" "$HOME/.bash_profile"; do
-  printf '\numask 0277\n' >> "$file"
-done
-BASH
-runuser -l bruce -c 'umask'
+su - bruce
+vim ~/.bashrc ~/.bash_profile
 ```
 
-Con `0277`, los modos iniciales `0666` y `0777` quedan en `0400` y `0500`, respectivamente.
+Agregá `umask 0277` al final de ambos archivos. En Vim podés usar `:next` para pasar al segundo archivo después de guardar el primero. Salí de la sesión de bruce con `exit`. Como root, comprobá la máscara de una nueva sesión.
+
+```bash
+su - bruce -c umask
+```
+
+La máscara `0277` deja los archivos en `0400` y los directorios en `0500`.
 
 ### 14. Política de contraseñas para cuentas nuevas
 
-Hacé esta tarea después de asignar las contraseñas de Q4.
+Hacé esta tarea después de asignar las contraseñas de Q4. Abrí `vim /etc/login.defs` y reemplazá la definición activa de `PASS_MAX_DAYS`.
 
-```bash
-sed -i -E '/^[[:space:]]*PASS_MAX_DAYS[[:space:]]/d' /etc/login.defs
-printf '\nPASS_MAX_DAYS 30\n' >> /etc/login.defs
+```text
+PASS_MAX_DAYS 30
+```
 
-sed -i -E '/^[[:space:]]*((minlen|dcredit|ucredit|lcredit|ocredit)[[:space:]]*=|enforce_for_root([[:space:]]|$))/d' \
-  /etc/security/pwquality.conf
-cat >> /etc/security/pwquality.conf <<'QUALITY'
+Abrí `vim /etc/security/pwquality.conf` y ajustá estos valores. Si ya hay definiciones activas de esas opciones, reemplazalas.
 
+```ini
 minlen = 9
 dcredit = 0
 ucredit = 0
 lcredit = 0
 ocredit = 0
 enforce_for_root
-QUALITY
-grep -H 'pam_pwquality.so' /etc/pam.d/{system-auth,password-auth}
 ```
 
-`useradd` toma los 30 días de `login.defs` para cuentas nuevas. PAM aplica la longitud mínima al establecer la contraseña. En Q15 podés verificar la antigüedad con `chage -l jane`. [Documentación de PAM en RHEL 10](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/configuring_authentication_and_authorization_in_rhel/configuring-user-authentication-using-authselect)
+`useradd` aplica los 30 días a las cuentas nuevas. PAM comprueba la longitud al establecer la contraseña. En Q15 podés verificar el vencimiento con `chage -l jane`. [Documentación de PAM en RHEL 10](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/configuring_authentication_and_authorization_in_rhel/configuring-user-authentication-using-authselect)
 
 ### 15. Sudo para jane y admins
 
 ```bash
 useradd -m jane
 passwd jane
-install -m 0440 /dev/stdin /etc/sudoers.d/mock-exam <<'SUDOERS'
+EDITOR=vim visudo -f /etc/sudoers.d/mock-exam
+```
+
+Elegí para jane una contraseña que cumpla Q14. En `visudo` guardá estas dos reglas.
+
+```sudoers
 jane ALL=(ALL:ALL) ALL
 %admins ALL=(ALL:ALL) NOPASSWD: ALL
-SUDOERS
+```
+
+```bash
+chmod 0440 /etc/sudoers.d/mock-exam
 visudo -c
 sudo -l -U jane
 sudo -l -U harry
+chage -l jane
 ```
-
-En `passwd jane`, elegí una contraseña que cumpla la política de Q14.
 
 ### 16. Script de inicio de sesión de jane
 
-El archivo `/etc/passwd` ya se puede leer como jane en el lab.
+```bash
+su - jane
+vim ~/search_bash.sh
+```
+
+Guardá este script en el home de jane.
 
 ```bash
-runuser -u jane -- bash -s <<'BASH'
-cat > "$HOME/search_bash.sh" <<'SCRIPT'
 #!/bin/bash
-grep -F bash /etc/passwd > "$HOME/bash-users.txt"
-SCRIPT
-chmod 0700 "$HOME/search_bash.sh"
-printf '\n"$HOME/search_bash.sh"\n' >> "$HOME/.bash_profile"
-BASH
-su - jane -c 'diff -u <(grep -F bash /etc/passwd) ~/bash-users.txt'
+grep bash /etc/passwd > "$HOME/bash-users.txt"
+```
+
+```bash
+chmod u+x ~/search_bash.sh
+vim ~/.bash_profile
+```
+
+Agregá esta línea al final del perfil.
+
+```bash
+"$HOME/search_bash.sh"
+```
+
+Volvé a root con `exit` y comprobá que el contenido coincida al iniciar otra sesión.
+
+```bash
+su - jane -c true
+grep bash /etc/passwd | diff -u - /home/jane/bash-users.txt
 ```
 
 ## Node2
@@ -255,7 +403,7 @@ su - jane -c 'diff -u <(grep -F bash /etc/passwd) ~/bash-users.txt'
 ```bash
 mount -o remount,rw /sysroot
 chroot /sysroot
-passwd root
+passwd
 touch /.autorelabel
 exit
 exit
@@ -268,48 +416,74 @@ Esperá a que termine el reetiquetado de SELinux. Si node2 todavía necesita rep
 Confirmá que `/dev/vdc` sea el disco vacío de 5 GiB. Las tres particiones de Q18–Q20 comparten la misma tabla GPT.
 
 ```bash
-lsblk -f
-parted -s /dev/vdc mklabel gpt
-parted -s /dev/vdc mkpart vgstore-pv1 1MiB 513MiB
-parted -s /dev/vdc set 1 lvm on
+lsblk -f /dev/vdc
+parted /dev/vdc print
+```
+
+En el disco vacío, `parted print` puede indicar que todavía no hay tabla de particiones. Una vez verificado el disco, creá la tabla GPT y el volumen.
+
+```bash
+parted /dev/vdc mklabel gpt
+parted /dev/vdc mkpart primary 1MiB 513MiB
+parted /dev/vdc set 1 lvm on
 udevadm settle
 pvcreate /dev/vdc1
 vgcreate -s 8M vgstore /dev/vdc1
 lvcreate -n lvdata -l 50 vgstore
 mkfs.ext4 /dev/vgstore/lvdata
 mkdir -p /mnt/data
-printf 'UUID=%s /mnt/data ext4 defaults 0 2\n' \
-  "$(blkid -s UUID -o value /dev/vgstore/lvdata)" >> /etc/fstab
+blkid /dev/vgstore/lvdata
+vim /etc/fstab
+```
+
+Agregá esta entrada con el UUID que mostró `blkid` para `lvdata`.
+
+```fstab
+UUID=UUID_DE_LVDATA /mnt/data ext4 defaults 0 2
+```
+
+```bash
 systemctl daemon-reload
 mount /mnt/data
-vgs -o vg_name,vg_extent_size vgstore
-lvs --segments -o lv_name,seg_size_pe vgstore/lvdata
-findmnt /mnt/data
+vgdisplay vgstore
+lvdisplay /dev/vgstore/lvdata
+df -h /mnt/data
 ```
 
 ### 19. Swap persistente de 512 MiB
 
 ```bash
-parted -s /dev/vdc mkpart mock-swap linux-swap 513MiB 1025MiB
+parted /dev/vdc mkpart primary linux-swap 513MiB 1025MiB
 udevadm settle
 mkswap /dev/vdc2
-printf 'UUID=%s none swap defaults 0 0\n' \
-  "$(blkid -s UUID -o value /dev/vdc2)" >> /etc/fstab
+blkid /dev/vdc2
+vim /etc/fstab
+```
+
+Agregá esta entrada con el UUID de `/dev/vdc2`. Conservá la entrada de swap que ya existe.
+
+```fstab
+UUID=UUID_DE_VDC2 none swap defaults 0 0
+```
+
+```bash
 systemctl daemon-reload
-swapon /dev/vdc2
+swapon -a
 swapon --show
 ```
 
 ### 20. Ampliar lvdata a 85 extents
 
 ```bash
-parted -s /dev/vdc mkpart vgstore-pv2 1025MiB 1537MiB
-parted -s /dev/vdc set 3 lvm on
+parted /dev/vdc mkpart primary 1025MiB 1537MiB
+parted /dev/vdc set 3 lvm on
 udevadm settle
 pvcreate /dev/vdc3
 vgextend vgstore /dev/vdc3
-lvextend -r -l 85 /dev/vgstore/lvdata /dev/vdc3
-lvs --segments -o lv_name,seg_size_pe,devices vgstore/lvdata
+lvextend -l 85 /dev/vgstore/lvdata /dev/vdc3
+resize2fs /dev/vgstore/lvdata
+pvs
+lvdisplay /dev/vgstore/lvdata
 df -h /mnt/data
 ```
 
@@ -318,6 +492,7 @@ df -h /mnt/data
 ```bash
 dnf install -y tuned
 systemctl enable --now tuned
+tuned-adm recommend
 tuned-adm profile "$(tuned-adm recommend)"
 tuned-adm active
 ```
@@ -338,11 +513,18 @@ Esta solución cubre la sección RHCSA 10 que corrige el lab.
 ```bash
 setsebool -P httpd_can_network_connect on
 getsebool httpd_can_network_connect
-install -d /etc/systemd/journald.conf.d /var/log/journal
-cat > /etc/systemd/journald.conf.d/persistent.conf <<'JOURNALD'
+mkdir -p /etc/systemd/journald.conf.d /var/log/journal
+vim /etc/systemd/journald.conf.d/persistent.conf
+```
+
+Guardá esta configuración.
+
+```ini
 [Journal]
 Storage=persistent
-JOURNALD
+```
+
+```bash
 systemd-tmpfiles --create --prefix=/var/log/journal
 systemctl restart systemd-journald
 journalctl --flush
@@ -353,12 +535,15 @@ journalctl --list-boots
 
 ```bash
 dnf install -y openssh-clients
-install -d -m 0700 /root/.ssh
-test -f /root/.ssh/id_ed25519 ||
-  ssh-keygen -t ed25519 -N '' -f /root/.ssh/id_ed25519
+ssh-keygen -t ed25519
+```
+
+Aceptá la ruta predeterminada y dejá vacía la frase de paso para practicar la conexión sin interacción. Si ya existe `/root/.ssh/id_ed25519` y podés usarla sin interacción, reutilizala.
+
+```bash
 ssh-copy-id -i /root/.ssh/id_ed25519.pub natasha@rhel-node1.example.com
 ssh -o BatchMode=yes natasha@rhel-node1.example.com true
-scp -o BatchMode=yes /etc/fstab natasha@rhel-node1.example.com:fstab
+scp /etc/fstab natasha@rhel-node1.example.com:/home/natasha/
 ssh -o BatchMode=yes natasha@rhel-node1.example.com 'chmod 0600 ~/fstab && stat -c "%U %a" ~/fstab'
 ```
 
@@ -372,32 +557,44 @@ Antes de las 21:30 en la hora local de node2, programá el trabajo único de rus
 dnf install -y at
 systemctl enable --now atd
 date
-runuser -u russ -- at 21:30 <<'AT'
-printf '%s\n' 'EX200 Mock Practice 1 Complete!' >> /home/russ/practice.log
-AT
-runuser -u russ -- atq
+su - russ
+at 21:30
+```
+
+En el prompt `at>`, ingresá el comando y presioná `Ctrl+D`. Verificá el trabajo con `atq` y volvé a root con `exit`.
+
+```bash
+echo 'EX200 Mock Practice 1 Complete!' >> /home/russ/practice.log
 ```
 
 Creá el script, el servicio y el timer de calendario persistente. Si se perdió alguna ejecución mientras el timer estaba inactivo, systemd dispara el servicio al reactivarlo. [Manual de systemd.timer](https://www.freedesktop.org/software/systemd/man/259/systemd.timer.html)
 
+En `vim /usr/local/bin/log.sh`, guardá este script.
+
 ```bash
-cat > /usr/local/bin/log.sh <<'SCRIPT'
 #!/bin/bash
-/usr/bin/logger -t rhcsa-practice 'RHCSA Practice Exam 1 Complete!'
-SCRIPT
+logger -p local0.notice -t rhcsa-practice 'RHCSA Practice Exam 1 Complete!'
+```
+
+```bash
 chmod 0755 /usr/local/bin/log.sh
 restorecon -v /usr/local/bin/log.sh
+```
 
-cat > /etc/systemd/system/log.service <<'UNIT'
+En `vim /etc/systemd/system/log.service`, guardá la unidad de servicio.
+
+```ini
 [Unit]
 Description=Registra la finalización del examen de práctica
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/log.sh
-UNIT
+```
 
-cat > /etc/systemd/system/log.timer <<'UNIT'
+En `vim /etc/systemd/system/log.timer`, guardá el timer de un minuto.
+
+```ini
 [Unit]
 Description=Registra cada minuto la finalización del examen de práctica
 
@@ -409,20 +606,35 @@ Unit=log.service
 
 [Install]
 WantedBy=timers.target
-UNIT
+```
 
+```bash
 systemctl daemon-reload
 systemctl enable --now log.timer
 systemctl list-timers log.timer
 journalctl -t rhcsa-practice -f
 ```
 
-Cuando veas el mensaje en dos ejecuciones sucesivas, salí de `journalctl` con `Ctrl+C` y cambiá la frecuencia a una vez por hora.
+Cuando veas el mensaje en dos ejecuciones sucesivas, salí de `journalctl` con `Ctrl+C`. Abrí `vim /etc/systemd/system/log.timer`, reemplazá la directiva `OnCalendar` por `OnCalendar=hourly` y actualizá la descripción.
 
 ```bash
-sed -i -e 's/^OnCalendar=.*/OnCalendar=hourly/' \
-  -e 's/Registra cada minuto/Registra cada hora/' /etc/systemd/system/log.timer
 systemctl daemon-reload
 systemctl restart log.timer
 systemctl list-timers log.timer
+```
+
+## Corrección y cierre en el host
+
+Volvé al host con `Ctrl+]` si estás en una consola serie. Durante el intento podés corregir sin reiniciar con `sudo REBOOT=0 lab grade examen3`. Q11 puede seguir pendiente hasta que el nodo arranque con los nuevos argumentos de kernel.
+
+Para la corrección final, ejecutá el siguiente comando. El evaluador reinicia ambas VMs y muestra el puntaje y la ubicación del reporte.
+
+```bash
+sudo lab grade examen3
+```
+
+Cuando hayas terminado de revisar el reporte, cerrá el intento y apagá las VMs.
+
+```bash
+sudo lab finish
 ```

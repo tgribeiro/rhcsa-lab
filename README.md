@@ -91,6 +91,7 @@ Corrección sin reiniciar (más rápido, para chequeos parciales): `sudo REBOOT=
 | `examen4` | mismos temas que el Mock Exam 1 con valores propios (finance, russ, kate...) |
 
 Las soluciones de referencia están en `soluciones/` (no se publican en el portal web).
+Para practicar el Mock Exam 1, seguí la [guía de comandos del examen 3](soluciones/examen3-soluciones.md).
 
 ## Agregar más exámenes
 
